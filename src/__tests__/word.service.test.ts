@@ -223,6 +223,141 @@ describe('WordService', () => {
     expect(result.words).toHaveLength(5);
   });
 
+  it('pauses LLM calls with growing backoff after failures and resets on success', async () => {
+    let currentMs = Date.parse('2026-12-05T10:00:00.000Z');
+    let healthy = false;
+    const generateWords = vi.fn(async () => {
+      if (!healthy) throw new Error('Upstream 500');
+      return makeWords(5, 'Back');
+    });
+
+    const service = new WordService({
+      provider: { name: 'flaky', generateWords },
+      cache: new TtlCache<WordItem[]>({ ttlMs: 1000, now: () => currentMs }),
+      budgetGuard: new DailyBudgetGuard({
+        dailyLimit: 40,
+        now: () => new Date(currentMs),
+      }),
+      timeoutMs: 2000,
+      refreshCooldownMs: 0,
+      failureCooldownMs: 60_000,
+      now: () => currentMs,
+    });
+
+    const callAfter = async (ms: number) => {
+      currentMs += ms;
+      return service.getWords(DEFAULT_QUERY);
+    };
+
+    await callAfter(0); // 1st failure -> 60s pause
+    const paused = await callAfter(59_000);
+    expect(paused.source).toBe('fallback-error');
+    expect(paused.words).toHaveLength(5);
+    expect(generateWords).toHaveBeenCalledTimes(1);
+    expect(service.getBudgetRemaining()).toBe(39);
+
+    await callAfter(1000); // 2nd failure -> 120s pause
+    await callAfter(119_000);
+    expect(generateWords).toHaveBeenCalledTimes(2);
+
+    healthy = true;
+    expect((await callAfter(1000)).source).toBe('llm');
+
+    // After a success the next failure starts again at 60s
+    healthy = false;
+    await callAfter(2000);
+    await callAfter(60_000);
+    expect(generateWords).toHaveBeenCalledTimes(5);
+  });
+
+  it('counts simultaneous failures once and caps the pause at 30 minutes', async () => {
+    let currentMs = Date.parse('2026-12-05T01:00:00.000Z');
+    const generateWords = vi.fn(async () => ({ wrong: 'shape' }));
+
+    const service = new WordService({
+      provider: { name: 'malformed', generateWords },
+      cache: new TtlCache<WordItem[]>({ ttlMs: 60_000, now: () => currentMs }),
+      budgetGuard: new DailyBudgetGuard({
+        dailyLimit: 100,
+        now: () => new Date(currentMs),
+      }),
+      timeoutMs: 2000,
+      refreshCooldownMs: 0,
+      failureCooldownMs: 60_000,
+      now: () => currentMs,
+    });
+
+    await Promise.all(
+      (['A2', 'B1', 'C1'] as const).map((level) =>
+        service.getWords({ ...DEFAULT_QUERY, level }),
+      ),
+    );
+    currentMs += 60_000;
+    await service.getWords(DEFAULT_QUERY);
+    expect(generateWords).toHaveBeenCalledTimes(4);
+
+    for (let i = 0; i < 10; i += 1) {
+      currentMs += 30 * 60_000;
+      await service.getWords(DEFAULT_QUERY);
+    }
+    expect(generateWords).toHaveBeenCalledTimes(14);
+  });
+
+  function createPausingService(
+    generateWords: WordProvider['generateWords'],
+    clock: () => number,
+  ): WordService {
+    return new WordService({
+      provider: { name: 'mock', generateWords },
+      cache: new TtlCache<WordItem[]>({ ttlMs: 1000, now: clock }),
+      budgetGuard: new DailyBudgetGuard({ dailyLimit: 40, now: () => new Date(clock()) }),
+      timeoutMs: 2000,
+      refreshCooldownMs: 0,
+      failureCooldownMs: 60_000,
+      now: clock,
+    });
+  }
+
+  it('lets a single probe through after a pause expires', async () => {
+    let currentMs = Date.parse('2026-12-05T10:00:00.000Z');
+    let release!: (words: WordItem[]) => void;
+    const generateWords = vi
+      .fn<WordProvider['generateWords']>()
+      .mockRejectedValueOnce(new Error('Upstream 500'))
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }))
+      .mockResolvedValue(makeWords(5));
+    const service = createPausingService(generateWords, () => currentMs);
+
+    await service.getWords(DEFAULT_QUERY);
+    currentMs += 60_000;
+    const probe = service.getWords({ ...DEFAULT_QUERY, level: 'A2' });
+    const waiting = await Promise.all(
+      (['B1', 'C1'] as const).map((level) => service.getWords({ ...DEFAULT_QUERY, level })),
+    );
+    expect(waiting.map((result) => result.source)).toEqual(['fallback-error', 'fallback-error']);
+    expect(generateWords).toHaveBeenCalledTimes(2);
+
+    release(makeWords(5));
+    expect((await probe).source).toBe('llm');
+    expect((await service.getWords({ ...DEFAULT_QUERY, level: 'B1' })).source).toBe('llm');
+  });
+
+  it.each([
+    ['malformed shape', async () => ({ wrong: 'shape' })],
+    ['truncated JSON', async () => JSON.parse('{"words": [')],
+  ])('pauses only the affected filters on %s', async (_label, invalid) => {
+    const currentMs = Date.parse('2026-12-05T10:00:00.000Z');
+    const generateWords = vi.fn<WordProvider['generateWords']>(async (params) =>
+      params.level === 'C1' ? invalid() : makeWords(5),
+    );
+    const service = createPausingService(generateWords, () => currentMs);
+
+    await service.getWords({ ...DEFAULT_QUERY, level: 'C1' });
+    await service.getWords({ ...DEFAULT_QUERY, level: 'C1' });
+    expect(generateWords).toHaveBeenCalledTimes(1);
+    expect((await service.getWords(DEFAULT_QUERY)).source).toBe('llm');
+  });
+
   it('enforces refresh cooldown while allowing refresh after cooldown expires', async () => {
     let currentMs = 500_000;
     let callCounter = 0;

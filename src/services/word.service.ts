@@ -7,7 +7,7 @@ import {
 } from '../schemas/word.schema.js';
 import type { DailyBudgetGuard } from './budget.service.js';
 import type { TtlCache } from './cache.service.js';
-import type { WordProvider } from './word-provider.js';
+import { InvalidLlmResponseError, type WordProvider } from './word-provider.js';
 
 export interface WordResult {
   words: WordItem[];
@@ -20,10 +20,15 @@ export interface WordServiceOptions {
   budgetGuard: DailyBudgetGuard;
   timeoutMs: number;
   refreshCooldownMs: number;
+  /** Base pause after a failed LLM call; doubles on consecutive failures. 0 disables. */
+  failureCooldownMs?: number;
   now?: () => number;
 }
 
 const MAX_COOLDOWN_ENTRIES = 5000;
+const MAX_FAILURE_PAUSE_MS = 30 * 60_000;
+// Distinct requests answered with unusable payloads before pausing every request
+const INVALID_KEYS_BEFORE_GLOBAL_PAUSE = 3;
 
 export class WordService {
   private readonly provider: WordProvider | null;
@@ -34,6 +39,12 @@ export class WordService {
   private readonly now: () => number;
   private readonly inFlight = new Map<string, Promise<WordResult>>();
   private readonly refreshTimestamps = new Map<string, number>();
+  private readonly failureCooldownMs: number;
+  private consecutiveFailures = 0;
+  private providerPausedUntil = 0;
+  private probeInFlight = false;
+  private readonly keyPauses = new Map<string, { failures: number; until: number }>();
+  private readonly invalidKeys = new Set<string>();
 
   constructor(options: WordServiceOptions) {
     this.provider = options.provider;
@@ -41,6 +52,7 @@ export class WordService {
     this.budgetGuard = options.budgetGuard;
     this.timeoutMs = options.timeoutMs;
     this.refreshCooldownMs = options.refreshCooldownMs;
+    this.failureCooldownMs = options.failureCooldownMs ?? 0;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -121,6 +133,58 @@ export class WordService {
     this.refreshTimestamps.set(key, timestamp);
   }
 
+  // Failed calls may still be billed, so they stay counted in the daily budget.
+  // Pausing the provider keeps an outage from burning through that budget.
+  private isProviderPaused(cacheKey: string): boolean {
+    const currentTime = this.now();
+    return (
+      currentTime < this.providerPausedUntil ||
+      // After an outage, a single call tests the provider while the rest wait
+      this.probeInFlight ||
+      currentTime < (this.keyPauses.get(cacheKey)?.until ?? 0)
+    );
+  }
+
+  private getPauseMs(failures: number): number {
+    return Math.min(this.failureCooldownMs * 2 ** (failures - 1), MAX_FAILURE_PAUSE_MS);
+  }
+
+  private recordProviderFailure(): void {
+    const currentTime = this.now();
+    // Requests already in flight when the pause started belong to the same outage
+    if (currentTime < this.providerPausedUntil) {
+      return;
+    }
+    this.consecutiveFailures += 1;
+    this.providerPausedUntil = currentTime + this.getPauseMs(this.consecutiveFailures);
+  }
+
+  // An unusable payload may be specific to one filter combination, so it only
+  // pauses that one unless several different requests fail the same way.
+  private recordInvalidResponse(cacheKey: string): void {
+    const currentTime = this.now();
+    const previous = this.keyPauses.get(cacheKey);
+    if (!previous || currentTime >= previous.until) {
+      const failures = (previous?.failures ?? 0) + 1;
+      this.keyPauses.set(cacheKey, {
+        failures,
+        until: currentTime + this.getPauseMs(failures),
+      });
+    }
+
+    this.invalidKeys.add(cacheKey);
+    if (this.invalidKeys.size >= INVALID_KEYS_BEFORE_GLOBAL_PAUSE) {
+      this.recordProviderFailure();
+    }
+  }
+
+  private recordProviderSuccess(cacheKey: string): void {
+    this.consecutiveFailures = 0;
+    this.providerPausedUntil = 0;
+    this.invalidKeys.clear();
+    this.keyPauses.delete(cacheKey);
+  }
+
   private async fetchOrFallback(
     query: AskQuery,
     cacheKey: string,
@@ -138,7 +202,7 @@ export class WordService {
       };
     }
 
-    if (!this.provider) {
+    if (!this.provider || this.isProviderPaused(cacheKey)) {
       return {
         words: selectFallbackWords({
           topic: query.topic,
@@ -162,6 +226,11 @@ export class WordService {
       };
     }
 
+    const isProbe = this.failureCooldownMs > 0 && this.consecutiveFailures > 0;
+    if (isProbe) {
+      this.probeInFlight = true;
+    }
+
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
 
@@ -178,6 +247,7 @@ export class WordService {
 
       const parsed = WordListSchema.safeParse(rawPayload);
       if (!parsed.success) {
+        this.recordInvalidResponse(cacheKey);
         return {
           words: selectFallbackWords({
             topic: query.topic,
@@ -202,13 +272,20 @@ export class WordService {
         finalWords = [...finalWords, ...topUp];
       }
 
+      this.recordProviderSuccess(cacheKey);
       this.cache.set(cacheKey, finalWords);
 
       return {
         words: finalWords,
         source: 'llm',
       };
-    } catch {
+    } catch (error) {
+      // SyntaxError: the model returned truncated or malformed JSON
+      if (error instanceof SyntaxError || error instanceof InvalidLlmResponseError) {
+        this.recordInvalidResponse(cacheKey);
+      } else {
+        this.recordProviderFailure();
+      }
       return {
         words: selectFallbackWords({
           topic: query.topic,
@@ -220,6 +297,9 @@ export class WordService {
       };
     } finally {
       clearTimeout(timeoutId);
+      if (isProbe) {
+        this.probeInFlight = false;
+      }
     }
   }
 }

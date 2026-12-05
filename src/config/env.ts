@@ -14,6 +14,7 @@ const RawEnvSchema = z.object({
   CACHE_TTL_MS: z.coerce.number().int().min(1000).max(86_400_000).default(900_000),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30_000).default(8000),
   LLM_MAX_TOKENS: z.coerce.number().int().min(100).max(2000).default(600),
+  LLM_FAILURE_COOLDOWN_MS: z.coerce.number().int().min(0).max(1_800_000).default(60_000),
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(1000).default(10),
   RATE_LIMIT_WINDOW_MS: z.coerce
     .number()
@@ -28,10 +29,14 @@ const RawEnvSchema = z.object({
     .min(0)
     .max(300_000)
     .default(5000),
+  // Number of reverse proxies in front of the app. "true" means 1, "false" means 0.
   TRUST_PROXY: z
-    .enum(['true', 'false'])
+    .string()
+    .trim()
+    .min(1)
     .default('true')
-    .transform((value) => value === 'true'),
+    .transform((value) => (value === 'true' ? '1' : value === 'false' ? '0' : value))
+    .pipe(z.coerce.number<string>().int().min(0).max(10)),
 });
 
 export type LlmProviderName = 'openai' | 'gemini';
@@ -49,11 +54,12 @@ export interface AppConfig {
   cacheTtlMs: number;
   llmTimeoutMs: number;
   llmMaxTokens: number;
+  llmFailureCooldownMs: number;
   rateLimitMax: number;
   rateLimitWindowMs: number;
   rateLimitStrategy: RateLimitStrategy;
   refreshCooldownMs: number;
-  trustProxy: boolean;
+  trustProxyHops: number;
 }
 
 export function loadEnv(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -95,10 +101,11 @@ export function loadEnv(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
     cacheTtlMs: data.CACHE_TTL_MS,
     llmTimeoutMs: data.LLM_TIMEOUT_MS,
     llmMaxTokens: data.LLM_MAX_TOKENS,
+    llmFailureCooldownMs: data.LLM_FAILURE_COOLDOWN_MS,
     rateLimitMax: data.RATE_LIMIT_MAX,
     rateLimitWindowMs: data.RATE_LIMIT_WINDOW_MS,
     rateLimitStrategy: data.RATE_LIMIT_STRATEGY,
     refreshCooldownMs: data.REFRESH_COOLDOWN_MS,
-    trustProxy: data.TRUST_PROXY,
+    trustProxyHops: data.TRUST_PROXY,
   };
 }
