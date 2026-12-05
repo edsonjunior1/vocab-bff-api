@@ -27,7 +27,13 @@ export async function buildApp(
 
   const app = Fastify({
     logger: config.nodeEnv !== 'test',
-    trustProxy: config.trustProxy,
+    // Trust only the addresses appended by our own proxies. Trusting the whole
+    // X-Forwarded-For chain would let clients pick their own IP and skip rate limits.
+    // A function is required: Fastify ignores a plain numeric hop count.
+    trustProxy:
+      config.trustProxyHops > 0
+        ? (_address: string, hop: number) => hop < config.trustProxyHops
+        : false,
   });
 
   const allowedOriginsSet = new Set(config.allowedOrigins);
@@ -113,6 +119,7 @@ export async function buildApp(
     budgetGuard,
     timeoutMs: config.llmTimeoutMs,
     refreshCooldownMs: config.refreshCooldownMs,
+    failureCooldownMs: config.llmFailureCooldownMs,
     now,
   });
 

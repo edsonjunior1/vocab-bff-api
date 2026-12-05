@@ -20,10 +20,13 @@ export interface WordServiceOptions {
   budgetGuard: DailyBudgetGuard;
   timeoutMs: number;
   refreshCooldownMs: number;
+  /** Base pause after a failed LLM call; doubles on consecutive failures. 0 disables. */
+  failureCooldownMs?: number;
   now?: () => number;
 }
 
 const MAX_COOLDOWN_ENTRIES = 5000;
+const MAX_FAILURE_PAUSE_MS = 30 * 60_000;
 
 export class WordService {
   private readonly provider: WordProvider | null;
@@ -34,6 +37,9 @@ export class WordService {
   private readonly now: () => number;
   private readonly inFlight = new Map<string, Promise<WordResult>>();
   private readonly refreshTimestamps = new Map<string, number>();
+  private readonly failureCooldownMs: number;
+  private consecutiveFailures = 0;
+  private providerPausedUntil = 0;
 
   constructor(options: WordServiceOptions) {
     this.provider = options.provider;
@@ -41,6 +47,7 @@ export class WordService {
     this.budgetGuard = options.budgetGuard;
     this.timeoutMs = options.timeoutMs;
     this.refreshCooldownMs = options.refreshCooldownMs;
+    this.failureCooldownMs = options.failureCooldownMs ?? 0;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -121,6 +128,27 @@ export class WordService {
     this.refreshTimestamps.set(key, timestamp);
   }
 
+  // Failed calls may still be billed, so they stay counted in the daily budget.
+  // Pausing the provider keeps an outage from burning through that budget.
+  private recordProviderFailure(): void {
+    const currentTime = this.now();
+    // Requests already in flight when the pause started belong to the same outage
+    if (currentTime < this.providerPausedUntil) {
+      return;
+    }
+    this.consecutiveFailures += 1;
+    const pauseMs = Math.min(
+      this.failureCooldownMs * 2 ** (this.consecutiveFailures - 1),
+      MAX_FAILURE_PAUSE_MS,
+    );
+    this.providerPausedUntil = currentTime + pauseMs;
+  }
+
+  private recordProviderSuccess(): void {
+    this.consecutiveFailures = 0;
+    this.providerPausedUntil = 0;
+  }
+
   private async fetchOrFallback(
     query: AskQuery,
     cacheKey: string,
@@ -138,7 +166,7 @@ export class WordService {
       };
     }
 
-    if (!this.provider) {
+    if (!this.provider || this.now() < this.providerPausedUntil) {
       return {
         words: selectFallbackWords({
           topic: query.topic,
@@ -178,6 +206,7 @@ export class WordService {
 
       const parsed = WordListSchema.safeParse(rawPayload);
       if (!parsed.success) {
+        this.recordProviderFailure();
         return {
           words: selectFallbackWords({
             topic: query.topic,
@@ -202,6 +231,7 @@ export class WordService {
         finalWords = [...finalWords, ...topUp];
       }
 
+      this.recordProviderSuccess();
       this.cache.set(cacheKey, finalWords);
 
       return {
@@ -209,6 +239,7 @@ export class WordService {
         source: 'llm',
       };
     } catch {
+      this.recordProviderFailure();
       return {
         words: selectFallbackWords({
           topic: query.topic,

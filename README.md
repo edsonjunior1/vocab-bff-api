@@ -81,7 +81,7 @@ Endpoint de monitoramento e health check (isento de rate limit):
 2. **CORS restrito:** somente as origens listadas em `ALLOWED_ORIGINS` têm acesso autorizado no navegador, com exposição controlada de `X-Data-Source`.
 3. **Cache em memória com TTL + Single-Flight:** requisições repetidas para `${topic}:${level}:${count}` reutilizam o cache (padrão 15 min), e chamadas simultâneas compartilham a mesma `Promise` em voo para disparar apenas 1 chamada real à LLM.
 4. **Rate Limit por IP + Cooldown de Refresh:** limita chamadas por IP em `/ask` (padrão 10 req/min) e aplica cooldown mínimo entre refreshes forçados (`5000ms`).
-5. **Budget Guard (Circuit Breaker diário) + Timeout:** teto global configurável (`DAILY_LLM_LIMIT=40`, reset às 00:00 UTC), `max_tokens` enxuto (`600`), `AbortController` de `8000ms` e fallback automático para um dataset curado com mais de 60 palavras organizadas por tema e nível CEFR.
+5. **Budget Guard (Circuit Breaker diário) + Timeout:** teto global configurável (`DAILY_LLM_LIMIT=40`, reset às 00:00 UTC), `max_tokens` enxuto (`600`), `AbortController` de `8000ms` e fallback automático para um dataset curado com mais de 60 palavras organizadas por tema e nível CEFR. Após uma falha da LLM, novas chamadas são pausadas (`LLM_FAILURE_COOLDOWN_MS`, padrão 60s, dobrando até 30 min) para que uma indisponibilidade não consuma o teto diário.
 
 ---
 
@@ -149,7 +149,7 @@ npm run build
    - **Build Command:** `npm install && npm run build`
    - **Start Command:** `npm start`
    - **Health Check Path:** `/health`
-4. Adicione as variáveis de ambiente (`ALLOWED_ORIGINS`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `DAILY_LLM_LIMIT`, `TRUST_PROXY=true`).
+4. Adicione as variáveis de ambiente (`ALLOWED_ORIGINS`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `DAILY_LLM_LIMIT`, `TRUST_PROXY=true`). `TRUST_PROXY` é o número de proxies na frente da API (`true` = 1): após o deploy, confira nos logs se `remoteAddress` é o seu IP público; se aparecer o IP de um proxy, aumente o número.
 5. Após publicar o front-end, atualize `ALLOWED_ORIGINS` com a URL exata da Vercel/Netlify (sem barra final) e reinicie o serviço.
 
 ### Opção 2: Railway
