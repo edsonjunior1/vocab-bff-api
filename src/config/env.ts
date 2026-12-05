@@ -87,7 +87,7 @@ export function loadEnv(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
     .filter((origin) => origin.length > 0);
 
   const defaultModel =
-    data.LLM_PROVIDER === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini';
+    data.LLM_PROVIDER === 'gemini' ? 'gemini-3.5-flash-lite' : 'gpt-4o-mini';
 
   return {
     nodeEnv: data.NODE_ENV,
