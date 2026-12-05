@@ -303,6 +303,61 @@ describe('WordService', () => {
     expect(generateWords).toHaveBeenCalledTimes(14);
   });
 
+  function createPausingService(
+    generateWords: WordProvider['generateWords'],
+    clock: () => number,
+  ): WordService {
+    return new WordService({
+      provider: { name: 'mock', generateWords },
+      cache: new TtlCache<WordItem[]>({ ttlMs: 1000, now: clock }),
+      budgetGuard: new DailyBudgetGuard({ dailyLimit: 40, now: () => new Date(clock()) }),
+      timeoutMs: 2000,
+      refreshCooldownMs: 0,
+      failureCooldownMs: 60_000,
+      now: clock,
+    });
+  }
+
+  it('lets a single probe through after a pause expires', async () => {
+    let currentMs = Date.parse('2026-12-05T10:00:00.000Z');
+    let release!: (words: WordItem[]) => void;
+    const generateWords = vi
+      .fn<WordProvider['generateWords']>()
+      .mockRejectedValueOnce(new Error('Upstream 500'))
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }))
+      .mockResolvedValue(makeWords(5));
+    const service = createPausingService(generateWords, () => currentMs);
+
+    await service.getWords(DEFAULT_QUERY);
+    currentMs += 60_000;
+    const probe = service.getWords({ ...DEFAULT_QUERY, level: 'A2' });
+    const waiting = await Promise.all(
+      (['B1', 'C1'] as const).map((level) => service.getWords({ ...DEFAULT_QUERY, level })),
+    );
+    expect(waiting.map((result) => result.source)).toEqual(['fallback-error', 'fallback-error']);
+    expect(generateWords).toHaveBeenCalledTimes(2);
+
+    release(makeWords(5));
+    expect((await probe).source).toBe('llm');
+    expect((await service.getWords({ ...DEFAULT_QUERY, level: 'B1' })).source).toBe('llm');
+  });
+
+  it.each([
+    ['malformed shape', async () => ({ wrong: 'shape' })],
+    ['truncated JSON', async () => JSON.parse('{"words": [')],
+  ])('pauses only the affected filters on %s', async (_label, invalid) => {
+    const currentMs = Date.parse('2026-12-05T10:00:00.000Z');
+    const generateWords = vi.fn<WordProvider['generateWords']>(async (params) =>
+      params.level === 'C1' ? invalid() : makeWords(5),
+    );
+    const service = createPausingService(generateWords, () => currentMs);
+
+    await service.getWords({ ...DEFAULT_QUERY, level: 'C1' });
+    await service.getWords({ ...DEFAULT_QUERY, level: 'C1' });
+    expect(generateWords).toHaveBeenCalledTimes(1);
+    expect((await service.getWords(DEFAULT_QUERY)).source).toBe('llm');
+  });
+
   it('enforces refresh cooldown while allowing refresh after cooldown expires', async () => {
     let currentMs = 500_000;
     let callCounter = 0;

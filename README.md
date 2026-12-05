@@ -50,7 +50,7 @@ Todas as respostas `200 OK` incluem o header `X-Data-Source` indicando a origem 
 
 - `llm`: gerado em tempo real pelo provedor de LLM configurado.
 - `cache`: servido diretamente do cache em memória dentro do TTL.
-- `fallback-error`: servido do dataset curado (chave ausente, erro do provedor, timeout ou JSON inválido).
+- `fallback-error`: servido do dataset curado (chave ausente, erro do provedor, timeout, JSON inválido ou chamadas pausadas após uma falha).
 - `fallback-budget`: servido do dataset curado após atingir o teto diário global de chamadas à LLM.
 - `fallback-rate-limit`: servido do dataset curado quando protegido por limite de frequência/cooldown.
 
@@ -81,7 +81,7 @@ Endpoint de monitoramento e health check (isento de rate limit):
 2. **CORS restrito:** somente as origens listadas em `ALLOWED_ORIGINS` têm acesso autorizado no navegador, com exposição controlada de `X-Data-Source`.
 3. **Cache em memória com TTL + Single-Flight:** requisições repetidas para `${topic}:${level}:${count}` reutilizam o cache (padrão 15 min), e chamadas simultâneas compartilham a mesma `Promise` em voo para disparar apenas 1 chamada real à LLM.
 4. **Rate Limit por IP + Cooldown de Refresh:** limita chamadas por IP em `/ask` (padrão 10 req/min) e aplica cooldown mínimo entre refreshes forçados (`5000ms`).
-5. **Budget Guard (Circuit Breaker diário) + Timeout:** teto global configurável (`DAILY_LLM_LIMIT=40`, reset às 00:00 UTC), `max_tokens` enxuto (`600`), `AbortController` de `8000ms` e fallback automático para um dataset curado com mais de 60 palavras organizadas por tema e nível CEFR. Após uma falha da LLM, novas chamadas são pausadas (`LLM_FAILURE_COOLDOWN_MS`, padrão 60s, dobrando até 30 min) para que uma indisponibilidade não consuma o teto diário.
+5. **Budget Guard (Circuit Breaker diário) + Timeout:** teto global configurável (`DAILY_LLM_LIMIT=40`, reset às 00:00 UTC), `max_tokens` enxuto (`600`), `AbortController` de `8000ms` e fallback automático para um dataset curado com mais de 60 palavras organizadas por tema e nível CEFR. Após uma falha da LLM, novas chamadas são pausadas (`LLM_FAILURE_COOLDOWN_MS`, padrão 60s, dobrando até 30 min) para que uma indisponibilidade não consuma o teto diário; passada a pausa, uma única chamada testa o provedor. Resposta inválida pausa apenas aquela combinação de filtros, e em 3 combinações diferentes sem sucesso pausa todas.
 
 ---
 

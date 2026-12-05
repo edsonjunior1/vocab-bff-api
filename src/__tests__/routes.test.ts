@@ -226,6 +226,7 @@ describe('HTTP Routes', () => {
     expect(loadEnv({ TRUST_PROXY: 'false' }).trustProxyHops).toBe(0);
     expect(loadEnv({ TRUST_PROXY: '3' }).trustProxyHops).toBe(3);
     expect(() => loadEnv({ TRUST_PROXY: 'yes' })).toThrow(/TRUST_PROXY/);
+    expect(() => loadEnv({ TRUST_PROXY: '   ' })).toThrow(/TRUST_PROXY/);
   });
 
   it('does not send Access-Control-Allow-Origin for unauthorized origins', async () => {

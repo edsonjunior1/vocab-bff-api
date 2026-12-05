@@ -9,6 +9,9 @@ export interface GenerateWordsParams {
   excludeWords?: readonly string[];
 }
 
+/** The provider answered, but with nothing usable for this particular request. */
+export class InvalidLlmResponseError extends Error {}
+
 export interface WordProvider {
   readonly name: string;
   generateWords(
@@ -136,7 +139,7 @@ export class OpenAIWordProvider implements WordProvider {
 
     const content = completion.choices[0]?.message?.content;
     if (!content) {
-      throw new Error('OpenAI returned an empty response payload');
+      throw new InvalidLlmResponseError('OpenAI returned an empty response payload');
     }
 
     return extractWordsPayload(content);
@@ -219,7 +222,7 @@ export class GeminiWordProvider implements WordProvider {
 
     const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) {
-      throw new Error('Gemini returned an empty response payload');
+      throw new InvalidLlmResponseError('Gemini returned an empty response payload');
     }
 
     return extractWordsPayload(text);

@@ -33,6 +33,7 @@ const RawEnvSchema = z.object({
   TRUST_PROXY: z
     .string()
     .trim()
+    .min(1)
     .default('true')
     .transform((value) => (value === 'true' ? '1' : value === 'false' ? '0' : value))
     .pipe(z.coerce.number<string>().int().min(0).max(10)),
