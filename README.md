@@ -151,7 +151,7 @@ npm run build
 
 ### Opção 1: Render (Web Service)
 
-1. Suba esta pasta (`vocab-bff-api`) para um repositório público próprio no GitHub.
+1. Faça um fork deste repositório (ou publique uma cópia no seu GitHub).
 2. No painel do Render, clique em **New + > Web Service** e conecte o repositório.
 3. Configure os comandos:
    - **Build Command:** `npm install --include=dev && npm run build`
