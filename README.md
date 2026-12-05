@@ -4,6 +4,14 @@ Backend-for-Frontend (BFF) em **Node.js + TypeScript + Fastify** desenvolvido pa
 
 ---
 
+## Produção
+
+- **API:** https://vocab-bff-api.onrender.com/ask
+- **Health check:** https://vocab-bff-api.onrender.com/health
+- **Front-end:** https://vocab-web-app-liard.vercel.app ([repositório](https://github.com/edsonjunior1/vocab-web-app))
+
+---
+
 ## Sumário
 
 - [Contrato da API](#contrato-da-api)
@@ -112,7 +120,7 @@ cp .env.example .env
 3. Edite o `.env` conforme sua preferência:
    - **Modo Fallback (sem gastar créditos):** deixe `LLM_API_KEY=` vazio. A API funcionará normalmente servindo o dataset curado com header `X-Data-Source: fallback-error`.
    - **Com OpenAI:** defina `LLM_PROVIDER=openai`, `LLM_MODEL=gpt-4o-mini` e preencha `LLM_API_KEY`.
-   - **Com Gemini:** defina `LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-2.5-flash` e preencha `LLM_API_KEY`.
+   - **Com Gemini:** defina `LLM_PROVIDER=gemini`, `LLM_MODEL=gemini-3.5-flash-lite`, `LLM_MAX_TOKENS=2000` e preencha `LLM_API_KEY`.
 
 4. Inicie em modo de desenvolvimento:
 
@@ -146,10 +154,10 @@ npm run build
 1. Suba esta pasta (`vocab-bff-api`) para um repositório público próprio no GitHub.
 2. No painel do Render, clique em **New + > Web Service** e conecte o repositório.
 3. Configure os comandos:
-   - **Build Command:** `npm install && npm run build`
+   - **Build Command:** `npm install --include=dev && npm run build`
    - **Start Command:** `npm start`
    - **Health Check Path:** `/health`
-4. Adicione as variáveis de ambiente (`ALLOWED_ORIGINS`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `DAILY_LLM_LIMIT`, `TRUST_PROXY=true`). `TRUST_PROXY` é o número de proxies na frente da API (`true` = 1): após o deploy, confira nos logs se `remoteAddress` é o seu IP público; se aparecer o IP de um proxy, aumente o número.
+4. Adicione as variáveis de ambiente (`NODE_VERSION=24`, `ALLOWED_ORIGINS`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_TOKENS`, `DAILY_LLM_LIMIT`, `TRUST_PROXY=3`). `TRUST_PROXY` é o número de proxies na frente da API: no Render, o valor que funcionou neste projeto foi `3` (com `1` e `2` o limite por IP não se mantinha estável). Para validar, faça 11 requisições seguidas a `/ask`: o header `X-RateLimit-Remaining` deve descer até `0` e a 11ª deve receber `429`, mesmo com `X-Forwarded-For` forjado.
 5. Após publicar o front-end, atualize `ALLOWED_ORIGINS` com a URL exata da Vercel/Netlify (sem barra final) e reinicie o serviço.
 
 ### Opção 2: Railway
